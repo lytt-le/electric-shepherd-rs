@@ -48,7 +48,7 @@ The Sound tab has the mix (volume, reverb, reactivity, drones, strings, grains a
 
 | Key | Action | Key | Action |
 |---|---|---|---|
-| Space | play / pause | R | new random sheep |
+| R | new random sheep | | |
 | ← / → | previous / next sheep | | |
 | M | mutate | E | save PNG still |
 | F | frame sheep, reset view | V / F11 | fullscreen |
@@ -56,7 +56,7 @@ The Sound tab has the mix (volume, reverb, reactivity, drones, strings, grains a
 | C | clear exposure | H | overlay |
 | + / − | passes per frame | | |
 
-**Free cam** (tick box in the top bar): the app captures the mouse. Moving it turns the camera about its eye, W / S fly forward and back, A / D strafe, and Shift flies 4× faster. Esc, or switching away from the window, releases the mouse. A running camera orbit pauses while free cam is on. Without perspective there is no eye, so the mouse orbits and W / S zoom. Double-click resets the view.
+**Free cam** (tick box in the top bar): the app captures the mouse. Moving it turns the camera about its eye, W / S fly forward and back, A / D strafe, Space rises, Ctrl falls, and Shift flies 4× faster. Esc, or switching away from the window, releases the mouse. A running camera orbit pauses while free cam is on. Without perspective there is no eye, so the mouse orbits and W / S zoom. Double-click resets the view.
 
 Mouse on the canvas: drag to pan, wheel to zoom, right-drag to orbit and tilt, Shift-drag to roll, double-click to reset.
 

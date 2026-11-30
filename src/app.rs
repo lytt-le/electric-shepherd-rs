@@ -372,7 +372,7 @@ impl App {
     }
 
     /// Free cam: the mouse turns the camera about its eye, W/S fly along the
-    /// view, A/D strafe, Shift is faster. Without perspective there is no
+    /// view, A/D strafe, Space/Ctrl rise and fall, Shift is faster. Without perspective there is no
     /// eye, so the mouse orbits and W/S zoom.
     fn fly(&mut self, ctx: &egui::Context, dt: f64) {
         use egui::Key;
@@ -391,17 +391,24 @@ impl App {
                 i.key_pressed(Key::Escape),
                 i.focused,
                 d,
-                (k(Key::W), k(Key::A), k(Key::S), k(Key::D), i.modifiers.shift),
+                (k(Key::W), k(Key::A), k(Key::S), k(Key::D), i.modifiers.shift, k(Key::Space), i.modifiers.ctrl),
             )
         });
         if esc || !focused {
             self.set_free_cam(ctx, false);
             return;
         }
-        let (w, a, s, d, fast) = keys;
+        // keys belong to flying now: a focused button would take Space as a click
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let (w, a, s, d, fast, up, down) = keys;
         let fwd = (w as i32 - s as i32) as f64;
         let side = (d as i32 - a as i32) as f64;
-        if look == egui::Vec2::ZERO && fwd == 0.0 && side == 0.0 {
+        let rise = (up as i32 - down as i32) as f64;
+        if look == egui::Vec2::ZERO && fwd == 0.0 && side == 0.0 && rise == 0.0 {
             return;
         }
         let cam = self.live_camera();
@@ -423,7 +430,7 @@ impl App {
                 self.vo.pos[k] += (m0[2][k] - m1[2][k]) * eye_d;
             }
         }
-        if fwd != 0.0 || side != 0.0 {
+        if fwd != 0.0 || side != 0.0 || rise != 0.0 {
             let m = genome::camera_matrix(yaw, cam.pitch);
             let boost = if fast { 4.0 } else { 1.0 };
             let half = 1.0 / cam.zoom.max(1e-3);
@@ -435,7 +442,8 @@ impl App {
             let (rc, rs) = (roll.cos(), roll.sin());
             for k in 0..3 {
                 let right = rc * m[0][k] - rs * m[1][k];
-                self.vo.pos[k] += right * side * side_speed;
+                let up = rs * m[0][k] + rc * m[1][k];
+                self.vo.pos[k] += (right * side + up * rise) * side_speed;
             }
             if has_eye {
                 // the camera looks down -z
@@ -827,7 +835,6 @@ impl App {
         });
         for k in pressed {
             match k {
-                Key::Space => self.playing = !self.playing,
                 Key::R => self.do_random(),
                 Key::M => self.do_mutate(),
                 Key::F => self.do_fit(),
@@ -870,7 +877,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Electric Shepherd").strong());
             ui.separator();
-            if ui.button(if self.playing { "Pause" } else { "Play" }).on_hover_text("Space").clicked() {
+            if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() {
                 self.playing = !self.playing;
             }
             if ui.button("New").on_hover_text("R — a brand new random sheep").clicked() {
@@ -906,7 +913,7 @@ impl App {
             let mut fc = self.free_cam;
             if ui
                 .checkbox(&mut fc, "Free cam")
-                .on_hover_text("Mouse looks, WASD flies, Shift for speed. Esc to stop.")
+                .on_hover_text("Mouse looks, WASD flies, Space rises, Ctrl falls, Shift for speed. Esc to stop.")
                 .changed()
             {
                 self.set_free_cam(ui.ctx(), fc);
