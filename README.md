@@ -48,7 +48,7 @@ The Sound tab has the mix (volume, reverb, reactivity, drones, strings, grains a
 
 | Key | Action | Key | Action |
 |---|---|---|---|
-| R | new random sheep | | |
+| R | new random sheep | G | 3D grid on / off |
 | ← / → | previous / next sheep | | |
 | M | mutate | E | save PNG still |
 | F | frame sheep, reset view | V / F11 | fullscreen |

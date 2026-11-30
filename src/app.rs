@@ -363,6 +363,80 @@ impl App {
         }
     }
 
+    /// A faint lattice of dots in the sheep's space, seen through the same
+    /// camera as the sheep (same projection as the splat shader), fading
+    /// with distance from the eye so it never fills the screen.
+    fn draw_grid(&self, ui: &Ui, rect: egui::Rect) {
+        let cam = self.live_camera();
+        let zoom = cam.zoom.max(1e-3);
+        let m = genome::camera_matrix(cam.yaw + self.view.orbit_angle, cam.pitch);
+        let persp = cam.persp.clamp(0.0, 0.95);
+        let ps = persp * zoom; // as the shader has it
+        let half = 1.0 / zoom; // world units per frame half-height
+        let has_eye = persp > 0.02;
+        let centre = [cam.x, cam.y, cam.z];
+        // the eye, or for a flat camera the look-at point
+        // dots fade out a little beyond the look-at point
+        let (origin, reach) = if has_eye {
+            let d = 1.0 / ps;
+            (std::array::from_fn::<f64, 3, _>(|k| centre[k] + m[2][k] * d), (d * 1.4).max(2.5 * half))
+        } else {
+            (centre, 2.5 * half)
+        };
+        // about eight dots up the frame where the sheep is, on a power of
+        // two so the grid stays put while flying; coarser if that would be
+        // too many to walk
+        let mut spacing = 2f64.powf((half / 4.0).log2().round());
+        while reach / spacing > 22.0 {
+            spacing *= 2.0;
+        }
+        let n = (reach / spacing).ceil() as i64;
+        let base: [i64; 3] = std::array::from_fn(|k| (origin[k] / spacing).round() as i64);
+        let roll = -(cam.rotate + self.view.spin_angle);
+        let (rc, rs) = (roll.cos(), roll.sin());
+        let (w, h) = (rect.width() as f64, rect.height() as f64);
+        let min_dim = w.min(h);
+        let (sx, sy) = (zoom * min_dim / w, zoom * min_dim / h);
+        let painter = ui.painter_at(rect);
+        for i in -n..=n {
+            for j in -n..=n {
+                for k in -n..=n {
+                    let p = [
+                        (base[0] + i) as f64 * spacing,
+                        (base[1] + j) as f64 * spacing,
+                        (base[2] + k) as f64 * spacing,
+                    ];
+                    let dd = ((p[0] - origin[0]).powi(2) + (p[1] - origin[1]).powi(2) + (p[2] - origin[2]).powi(2)).sqrt();
+                    let fade = 1.0 - dd / reach;
+                    if fade <= 0.0 {
+                        continue;
+                    }
+                    let wv = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+                    let dot = |r: &[f64; 3]| r[0] * wv[0] + r[1] * wv[1] + r[2] * wv[2];
+                    let (cx, cy, cz) = (dot(&m[0]), dot(&m[1]), dot(&m[2]));
+                    let den = 1.0 - ps * cz;
+                    if den < 0.08 {
+                        continue;
+                    }
+                    let (qx, qy) = (cx / den, cy / den);
+                    let (qx, qy) = (qx * rc - qy * rs, qx * rs + qy * rc);
+                    let (nx, ny) = (qx * sx, qy * sy);
+                    if nx.abs() > 1.05 || ny.abs() > 1.05 {
+                        continue;
+                    }
+                    let pos = egui::pos2(
+                        rect.left() + ((nx * 0.5 + 0.5) * w) as f32,
+                        rect.top() + ((0.5 - ny * 0.5) * h) as f32,
+                    );
+                    // nearer dots are a little bigger; all are faint
+                    let r = (1.0 / den).clamp(0.9, 2.4) as f32;
+                    let a = (fade.powf(1.3) * 0.5).min(0.5) as f32;
+                    painter.circle_filled(pos, r, Color32::from_white_alpha((a * 255.0) as u8));
+                }
+            }
+        }
+    }
+
     /// The camera as it is being drawn this frame.
     fn live_camera(&self) -> genome::Camera {
         match &self.view.genome {
@@ -848,6 +922,10 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
                 Key::U => self.show_panel = !self.show_panel,
+                Key::G => {
+                    self.s.show_grid = !self.s.show_grid;
+                    self.save_settings_soon();
+                }
                 Key::H => {
                     self.s.show_overlay = !self.s.show_overlay;
                     self.save_settings_soon();
@@ -910,6 +988,9 @@ impl App {
                 self.show_panel = !self.show_panel;
             }
             ui.separator();
+            if ui.checkbox(&mut self.s.show_grid, "Grid").on_hover_text("G: a faint 3D grid, to keep track of where the camera is").changed() {
+                self.save_settings_soon();
+            }
             let mut fc = self.free_cam;
             if ui
                 .checkbox(&mut fc, "Free cam")
@@ -2297,6 +2378,9 @@ impl App {
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        if self.s.show_grid && self.job.is_none() {
+            self.draw_grid(ui, rect);
+        }
         if self.job.is_some() {
             ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(150));
             ui.painter().text(

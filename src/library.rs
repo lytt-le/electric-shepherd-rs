@@ -300,6 +300,8 @@ pub struct Settings {
     pub sound_doppler: bool,
     /// put the sound in rendered videos
     pub render_audio: bool,
+    /// faint 3D grid of dots over the picture
+    pub show_grid: bool,
 }
 
 impl Default for Settings {
@@ -375,6 +377,7 @@ impl Default for Settings {
             sound_spatial: 1.0,
             sound_doppler: true,
             render_audio: true,
+            show_grid: false,
         }
     }
 }
