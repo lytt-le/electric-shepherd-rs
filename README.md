@@ -34,13 +34,16 @@ Video output needs `ffmpeg` on `PATH`. Without it, video falls back to a PNG seq
 
 | Key | Action | Key | Action |
 |---|---|---|---|
-| Space | play / pause | S | start / stop stream |
-| R | new random sheep | ← / → | previous / next sheep |
+| Space | play / pause | W / S | fly forward / back |
+| R | new random sheep | A / D | fly left / right |
+| ← / → | previous / next sheep | Shift + WASD | fly faster |
 | M | mutate | E | save PNG still |
 | F | frame sheep, reset view | V / F11 | fullscreen |
 | K | keep (add to flock) | U | hide / show panel |
 | C | clear exposure | H | overlay |
 | + / − | passes per frame | | |
+
+The fly keys move the camera through the sheep. Without perspective, W / S zoom instead. Double-click resets the view.
 
 Mouse on the canvas: drag to pan, wheel to zoom, right-drag to orbit and tilt, Shift-drag to roll, double-click to reset.
 

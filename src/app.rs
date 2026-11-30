@@ -59,11 +59,13 @@ struct ViewOffset {
     rot: f64,
     yaw: f64,
     pitch: f64,
+    /// free-cam travel, in world units
+    pos: [f64; 3],
 }
 
 impl Default for ViewOffset {
     fn default() -> Self {
-        ViewOffset { pan_x: 0.0, pan_y: 0.0, zoom: 1.0, rot: 0.0, yaw: 0.0, pitch: 0.0 }
+        ViewOffset { pan_x: 0.0, pan_y: 0.0, zoom: 1.0, rot: 0.0, yaw: 0.0, pitch: 0.0, pos: [0.0; 3] }
     }
 }
 
@@ -316,7 +318,60 @@ impl App {
         cam.x += px * m[0][0] + py * m[1][0];
         cam.y += px * m[0][1] + py * m[1][1];
         cam.z += px * m[0][2] + py * m[1][2];
+        cam.x += v.pos[0];
+        cam.y += v.pos[1];
+        cam.z += v.pos[2];
         g
+    }
+
+    /// WASD free cam: W/S fly forward/back along the view, A/D strafe.
+    /// Shift flies faster. Without perspective, forward/back zooms instead.
+    fn fly(&mut self, ctx: &egui::Context, dt: f64) {
+        use egui::Key;
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (w, a, s, d, fast) = ctx.input(|i| {
+            let plain = !i.modifiers.ctrl && !i.modifiers.alt;
+            (
+                plain && i.key_down(Key::W),
+                plain && i.key_down(Key::A),
+                plain && i.key_down(Key::S),
+                plain && i.key_down(Key::D),
+                i.modifiers.shift,
+            )
+        });
+        let fwd = (w as i32 - s as i32) as f64;
+        let side = (d as i32 - a as i32) as f64;
+        if fwd == 0.0 && side == 0.0 {
+            return;
+        }
+        let cam = match &self.view.genome {
+            Some(g) => g.camera.clone(),
+            None => self.view_applied(&self.g).camera,
+        };
+        let m = genome::camera_matrix(cam.yaw + self.view.orbit_angle, cam.pitch);
+        // half a frame per second; the frame's half-height is 1/zoom
+        let speed = 0.5 / cam.zoom.max(1e-3) * if fast { 3.0 } else { 1.0 } * dt;
+        // the image plane's right, after the roll
+        let roll = -(cam.rotate + self.view.spin_angle);
+        let (rc, rs) = (roll.cos(), roll.sin());
+        let right: [f64; 3] = std::array::from_fn(|k| rc * m[0][k] - rs * m[1][k]);
+        for k in 0..3 {
+            self.vo.pos[k] += right[k] * side * speed;
+        }
+        if cam.persp > 0.02 {
+            // the camera looks down -z
+            for k in 0..3 {
+                self.vo.pos[k] -= m[2][k] * fwd * speed;
+            }
+        } else {
+            self.vo.zoom = (self.vo.zoom * (fwd * 0.9 * if fast { 3.0 } else { 1.0 } * dt).exp()).clamp(0.05, 50.0);
+        }
+        if !self.stream.active && !self.g.loop_enabled() {
+            self.touch(true);
+        }
+        ctx.request_repaint();
     }
 
     fn set_genome(&mut self, g: Genome, fit: bool, history: bool) {
@@ -696,7 +751,6 @@ impl App {
                 Key::K => self.do_keep(),
                 Key::C => self.view.clear_accum(),
                 Key::E => self.export_still(),
-                Key::S => self.toggle_stream(),
                 Key::ArrowLeft => self.skip_prev(),
                 Key::ArrowRight => self.skip_next(),
                 Key::V | Key::F11 => {
@@ -749,7 +803,7 @@ impl App {
                 self.do_keep();
             }
             let st = if self.stream.active { "Stop stream" } else { "Stream" };
-            if ui.selectable_label(self.stream.active, st).on_hover_text("S").clicked() {
+            if ui.selectable_label(self.stream.active, st).clicked() {
                 self.toggle_stream();
             }
             if ui.button("< Prev").on_hover_text("← previous sheep").clicked() {
@@ -780,7 +834,7 @@ impl App {
             let editing_blocked = self.stream.active
                 && matches!(self.tab, Tab::Transforms | Tab::Palette | Tab::Loop | Tab::Sheep);
             if editing_blocked {
-                hint(ui, "The stream rewrites the sheep every frame. Stop the stream (S) to edit.");
+                hint(ui, "The stream rewrites the sheep every frame. Stop the stream to edit.");
                 ui.separator();
             }
             ui.add_enabled_ui(!editing_blocked, |ui| match self.tab {
@@ -861,7 +915,7 @@ impl App {
                 ch |= row_f(ui, "Depth of field", &mut c.dof, 0.0..=0.4);
                 ch |= row_f(ui, "Focus", &mut c.focus, -2.0..=2.0);
             });
-            hint(ui, "Right-drag the picture to orbit; Shift-drag to roll. Focus is depth from the centre, + nearer.");
+            hint(ui, "Right-drag the picture to orbit; Shift-drag to roll; WASD to fly. Focus is depth from the centre, + nearer.");
             if ch {
                 self.touch(true);
             }
@@ -2061,6 +2115,7 @@ impl eframe::App for App {
         self.last_samples = sc;
 
         self.keys(&ctx);
+        self.fly(&ctx, dt);
 
         if let Some(job) = &mut self.job {
             let running = job.tick(&self.s, &self.lib, Duration::from_millis(40));
