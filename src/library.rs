@@ -244,6 +244,9 @@ pub struct Settings {
     pub gen_3d: bool,
     pub keep_image: bool,
     pub image_look: Option<Value>,
+    /// one camera view for every sheep
+    pub hold_camera: bool,
+    pub held_camera: Option<crate::genome::Camera>,
     pub pop_size: usize,
     pub mut_strength: f64,
     pub mut_rate: f64,
@@ -307,6 +310,8 @@ impl Default for Settings {
             gen_3d: true,
             keep_image: true,
             image_look: None,
+            hold_camera: true,
+            held_camera: None,
             pop_size: 9,
             mut_strength: 0.35,
             mut_rate: 0.65,
@@ -363,6 +368,11 @@ impl Settings {
         if let Ok(t) = serde_json::to_string_pretty(self) {
             let _ = write_atomic(&config_dir().join("settings.json"), t.as_bytes());
         }
+    }
+
+    /// The camera every sheep is shown through, when it is held.
+    pub fn held(&self) -> Option<&crate::genome::Camera> {
+        if self.hold_camera { self.held_camera.as_ref() } else { None }
     }
 
     pub fn gen_opts(&self) -> crate::genome::GenOpts {

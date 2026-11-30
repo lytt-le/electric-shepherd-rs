@@ -344,6 +344,9 @@ impl Stream {
         let w = b.work.as_mut().unwrap();
         match w.stage {
             Stage::Fit => {
+                if let Some(c) = ctx.settings.held() {
+                    genome::hold_camera(&mut w.c, c);
+                }
                 if b.fit && w.reframe {
                     ctx.thumb.auto_fit(&mut w.c, 20);
                 }
@@ -402,6 +405,9 @@ impl Stream {
 
     fn fresh_sheep(ctx: &mut Ctx) -> Genome {
         let mut g = apply_look(genome::random_genome(rng::random_u32(), &ctx.settings.gen_opts()), ctx.look);
+        if let Some(c) = ctx.settings.held() {
+            genome::hold_camera(&mut g, c);
+        }
         ctx.thumb.auto_fit(&mut g, 20);
         g
     }

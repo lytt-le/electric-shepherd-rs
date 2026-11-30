@@ -5,7 +5,7 @@ use crate::json::*;
 use crate::palette::Palette;
 use crate::rng::{self, Rng};
 use crate::variations as var;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::f64::consts::PI;
 
@@ -70,7 +70,8 @@ impl Default for Xform {
     }
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Camera {
     pub x: f64,
     pub y: f64,
@@ -490,6 +491,20 @@ pub fn make_3d(g: &mut Genome, rnd: &mut Rng) {
         let x = rnd.int(g.xforms.len()) as i32;
         l.animators.push(anim("zshift", Some(x), 1, rnd.range(0.1, 0.35), rnd.next()));
     }
+}
+
+/// Give `g` the held camera's view (roll, orbit, tilt, perspective, depth
+/// of field and their speeds). Framing (centre and zoom) stays the sheep's.
+pub fn hold_camera(g: &mut Genome, c: &Camera) {
+    let d = &mut g.camera;
+    d.rotate = c.rotate;
+    d.spin = c.spin;
+    d.yaw = c.yaw;
+    d.pitch = c.pitch;
+    d.persp = c.persp;
+    d.dof = c.dof;
+    d.focus = c.focus;
+    d.orbit = c.orbit;
 }
 
 /// The camera's world-to-camera rotation (rows): yaw about the vertical

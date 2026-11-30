@@ -268,6 +268,9 @@ impl RenderJob {
         let mut ctx = Ctx { lib, thumb: &mut self.thumb, settings: &ss, cast: None, look: self.look.as_ref() };
         if self.cast.is_empty() {
             let mut g = stream::apply_look(fallback, self.look.as_ref());
+            if let Some(c) = s.held() {
+                genome::hold_camera(&mut g, c);
+            }
             ctx.thumb.auto_fit(&mut g, 20);
             self.cast.push(g);
             return;
@@ -311,7 +314,10 @@ impl RenderJob {
         let per_sub = (self.passes / self.subs).max(1);
         self.target.clear_accum();
         for k in 0..self.subs {
-            let g = self.genome_at_sub(if self.frame == 0 && k == 0 { 0.0 } else { sub_dt }, s, lib);
+            let mut g = self.genome_at_sub(if self.frame == 0 && k == 0 { 0.0 } else { sub_dt }, s, lib);
+            if let Some(c) = s.held() {
+                genome::hold_camera(&mut g, c);
+            }
             let first = self.frame == 0 && k == 0;
             self.target.set_genome(&g, !first);
             if first {

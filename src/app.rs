@@ -201,7 +201,14 @@ impl App {
         );
         let lib = Library::load();
         let look = s.image_look.as_ref().map(|v| genome::render_from_json(Some(v)));
+        let mut s = s;
         let mut g = genome::random_genome(rng::random_u32(), &s.gen_opts());
+        if s.hold_camera {
+            match &s.held_camera {
+                Some(c) => genome::hold_camera(&mut g, c),
+                None => s.held_camera = Some(g.camera.clone()),
+            }
+        }
         if s.keep_image {
             if let Some(l) = &look {
                 g.render = l.clone();
@@ -300,6 +307,9 @@ impl App {
 
     fn view_applied(&self, g: &Genome) -> Genome {
         let mut g = g.clone();
+        if let Some(c) = self.s.held() {
+            genome::hold_camera(&mut g, c);
+        }
         if !self.vo.active() {
             return g;
         }
@@ -433,8 +443,13 @@ impl App {
         }
         self.g = g.normalized();
         self.sel_xf = self.sel_xf.min(self.g.xforms.len().saturating_sub(1));
-        self.view.spin_angle = 0.0;
-        self.view.orbit_angle = 0.0;
+        if let Some(c) = self.s.held() {
+            // the camera carries on as it was: same view, still turning
+            genome::hold_camera(&mut self.g, c);
+        } else {
+            self.view.spin_angle = 0.0;
+            self.view.orbit_angle = 0.0;
+        }
         self.loop_phase = 0.0;
         if fit {
             let mut g = self.g.clone();
@@ -976,8 +991,21 @@ impl App {
                 ch |= row_f(ui, "Depth of field", &mut c.dof, 0.0..=0.4);
                 ch |= row_f(ui, "Focus", &mut c.focus, -2.0..=2.0);
             });
-            hint(ui, "Right-drag the picture to orbit; Shift-drag to roll; WASD to fly. Focus is depth from the centre, + nearer.");
+            let mut hold = self.s.hold_camera;
+            if ui
+                .checkbox(&mut hold, "Same camera for every sheep")
+                .on_hover_text("Roll, orbit, tilt, perspective, depth of field and their speeds stay put when the sheep changes. Each sheep is still framed to fit.")
+                .changed()
+            {
+                self.s.hold_camera = hold;
+                ch = true;
+            }
+            hint(ui, "Right-drag the picture to orbit; Shift-drag to roll; free cam to fly. Focus is depth from the centre, + nearer.");
             if ch {
+                if self.s.hold_camera {
+                    self.s.held_camera = Some(self.g.camera.clone());
+                }
+                self.save_settings_soon();
                 self.touch(true);
             }
         });
