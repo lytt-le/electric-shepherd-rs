@@ -1,0 +1,80 @@
+# Electric Shepherd (native)
+
+A native Rust rewrite of [Electric Shepherd](https://github.com/lytt-le/electric-shepherd): a fractal-flame breeder with animated loops, morphing streams, evolution and offline video rendering. It is built on `wgpu` (Vulkan, Metal or DX12) and `egui`.
+
+Sheep are **three-dimensional**: transforms are 3D affine maps, there are native 3D variations, and the camera can orbit, tilt, use perspective and depth of field. Web-app sheep still import, as flat sheep (their depth terms are zero), but 3D sheep do not render in the web app. With the 3D option under Sheep → New sheep turned off, the same seed generates the same sheep as the web app.
+
+## 3D
+
+- **Transforms.** Each transform has a depth row besides its 2D affine (Transforms → Depth): `x += xz·z`, `y += yz·z`, `z' = zx·x + zy·y + zz·z + zt`. *Extrude* gives a transform random depth plus a tilt out of the plane. A tilt is a rotation, so it never makes a transform less contractive.
+- **Variations.** All 81 planar variations act on x and y and scale z by their weight. The new native 3D variations are spherical3D, julia3D, bubble3D, hemisphere, blur3D, sinusoidal3D, tube and twist3D. zcone and zwave only add depth.
+- **Camera** (Sheep → Camera): orbit, tilt, perspective, depth of field with focus, and orbit speed. Perspective and blur are relative to the frame, so they look the same at any zoom. *Fit* measures the flame from the front and from the side, so the camera orbits about the flame's real centre. For an orbiting sheep, Fit also leaves room for the side view.
+- **Motion.** New loop channels: Camera orbit (one full turn per loop), Camera tilt, Focus pull and Transform depth. Evolution gains *depth* mutations (reshape, extrude or add a 3D variation) and *view* mutations; drift keeps the view fixed.
+- **Mouse.** Right-drag orbits and tilts, Shift-drag rolls.
+
+## Build and run
+
+```sh
+cargo build --release
+./target/release/electric-shepherd
+```
+
+Command-line modes (no window):
+
+```sh
+electric-shepherd --still SEED OUT.png [W H PASSES]           # render one sheep
+electric-shepherd --video OUT.mkv [SECONDS] [sheep|flock|endless]
+electric-shepherd --turntable SEED OUT.mkv [SECONDS]          # one orbit around a sheep
+electric-shepherd --bench [N]                                 # chaos-game throughput
+```
+
+Video output needs `ffmpeg` on `PATH`. Without it, video falls back to a PNG sequence.
+
+## Keys
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| Space | play / pause | S | start / stop stream |
+| R | new random sheep | ← / → | previous / next sheep |
+| M | mutate | E | save PNG still |
+| F | frame sheep, reset view | V / F11 | fullscreen |
+| K | keep (add to flock) | U | hide / show panel |
+| C | clear exposure | H | overlay |
+| + / − | passes per frame | | |
+
+Mouse on the canvas: drag to pan, wheel to zoom, right-drag to orbit and tilt, Shift-drag to roll, double-click to reset.
+
+## Where things live
+
+- Flock: `~/.local/share/electric-shepherd/flock.json`, plus `thumbs/*.png`
+- Settings: `~/.config/electric-shepherd/settings.json`
+
+## Performance
+
+Measured on an RTX 4070 Ti SUPER, 1920×1080 with 2× supersampling, 512² particles, on the same six genomes in both apps (flat sheep, for a like-for-like comparison):
+
+| | samples / s |
+|---|---|
+| Original (WebGL2, Firefox, same GPU) | 2.1 G |
+| Native, generic shader | 4.8 G |
+| Native, specialised shader | **5.9 G** (≈2.8×) |
+| Native, float-atomic fallback | 3.9 G |
+
+What changed from the WebGL design:
+
+- **Iterate and splat in one compute dispatch.** Each GPU thread keeps its point and RNG in registers for up to 48 iterations and splats every sample with atomics. The WebGL version ping-ponged a float state texture once per iteration and then drew every point as a `GL_POINT` with additive blending.
+- **Two atomics per sample instead of four.** Where the GPU supports 64-bit atomics, RGBA goes into two `u64`s as four 32-bit fixed-point lanes. Stochastic rounding keeps the quantisation unbiased. The lanes are sized per step so they can never carry into each other, and a resolve pass folds them into the float buffer, with the trail fade in the same pass. GPUs without 64-bit atomics use `f32` atomics.
+- **Per-sheep specialised shaders.** A variant of the chaos game is compiled for each sheep's exact set of variations, on a background thread, so each transform calls only its own variations instead of an 81-way switch. The generic shader runs until it is ready, so a new sheep never stalls a frame. Toggle it in Quality.
+- **Particles seeded on the GPU**, so there is no upload on reset.
+- **Palette lookup** uses a binary search, and morphs blend palettes at 64 resolved linear stops.
+- **Video is piped straight into ffmpeg** (AV1, HEVC, H.264 or VP9; NVENC when available) on a writer thread. The browser version held a WebM or ZIP in memory.
+
+Set `ES_NO_INT64=1` to force the float-atomic path for comparison.
+
+3D costs nothing measurable. The extra depth row and projection are a few multiply-adds per iteration, while the time goes into the splat atomics. The benchmark on 3D sheep gives 5.0 G (generic) and 6.2 G (specialised) samples/s.
+
+## Not ported
+
+- All audio: the synth, the audio graph and the Sound tab.
+- Live canvas recording (MediaRecorder). The offline video renderer replaces it and can render far more passes per frame.
+- The Windows 98 theme, the mobile layout and the F1 help overlay.
