@@ -15,6 +15,37 @@ use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// The soundtrack of a render: the same analyser and synth as the live
+/// sound, run offline frame by frame into a WAV that is muxed in at the end.
+struct AudioTrack {
+    an: crate::sound::Analyzer,
+    synth: crate::synth::Synth,
+    wav: std::io::BufWriter<std::fs::File>,
+    wav_path: PathBuf,
+    /// where ffmpeg writes the silent video before muxing
+    video_path: PathBuf,
+    samples: u64,
+    buf: Vec<f32>,
+}
+
+const AUDIO_RATE: u32 = 48000;
+
+fn wav_header(w: &mut impl Write, frames: u32) -> std::io::Result<()> {
+    let data = frames * 4;
+    w.write_all(b"RIFF")?;
+    w.write_all(&(36 + data).to_le_bytes())?;
+    w.write_all(b"WAVEfmt ")?;
+    w.write_all(&16u32.to_le_bytes())?;
+    w.write_all(&1u16.to_le_bytes())?; // PCM
+    w.write_all(&2u16.to_le_bytes())?;
+    w.write_all(&AUDIO_RATE.to_le_bytes())?;
+    w.write_all(&(AUDIO_RATE * 4).to_le_bytes())?;
+    w.write_all(&4u16.to_le_bytes())?;
+    w.write_all(&16u16.to_le_bytes())?;
+    w.write_all(b"data")?;
+    w.write_all(&data.to_le_bytes())
+}
+
 pub struct Codec {
     pub id: &'static str,
     pub label: &'static str,
@@ -100,6 +131,7 @@ pub struct RenderJob {
     pub started: Instant,
     pub message: String,
     loop_phase: f64,
+    audio: Option<AudioTrack>,
 }
 
 impl RenderJob {
@@ -145,6 +177,7 @@ impl RenderJob {
             0
         };
         let codec = codec(&s.render_codec);
+        let mut audio = None;
         let sink = if codec.id == "png" {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let (tx, rx) = sync_channel::<(u64, Vec<u8>)>(4);
@@ -158,6 +191,24 @@ impl RenderJob {
             });
             Sink::Png { dir: out.clone(), tx: Some(tx), writer: Some(writer) }
         } else {
+            if s.render_audio {
+                let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("mkv").to_string();
+                let video_path = out.with_extension(format!("video.{ext}"));
+                let wav_path = out.with_extension("audio.wav");
+                let f = std::fs::File::create(&wav_path).map_err(|e| format!("{}: {e}", wav_path.display()))?;
+                let mut wav = std::io::BufWriter::new(f);
+                wav_header(&mut wav, 0).map_err(|e| e.to_string())?;
+                audio = Some(AudioTrack {
+                    an: Default::default(),
+                    synth: crate::synth::Synth::new(AUDIO_RATE as f32),
+                    wav,
+                    wav_path,
+                    video_path,
+                    samples: 0,
+                    buf: vec![],
+                });
+            }
+            let video_out = audio.as_ref().map_or(out.clone(), |a| a.video_path.clone());
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba"])
                 .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
@@ -165,7 +216,7 @@ impl RenderJob {
                 .args(quality_args(codec.id, s.render_crf))
                 .args(["-pix_fmt", "yuv420p"])
                 .args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"])
-                .arg(&out)
+                .arg(&video_out)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
@@ -208,6 +259,7 @@ impl RenderJob {
             started: Instant::now(),
             message: String::new(),
             loop_phase: 0.0,
+            audio,
         })
     }
 
@@ -313,6 +365,7 @@ impl RenderJob {
         let sub_dt = dt / self.subs as f64;
         let per_sub = (self.passes / self.subs).max(1);
         self.target.clear_accum();
+        let mut last_g = None;
         for k in 0..self.subs {
             let mut g = self.genome_at_sub(if self.frame == 0 && k == 0 { 0.0 } else { sub_dt }, s, lib);
             if let Some(c) = s.held() {
@@ -332,6 +385,36 @@ impl RenderJob {
                 self.target.orbit_angle += orbit * sub_dt;
             }
             self.target.step(per_sub);
+            last_g = Some(g);
+        }
+        if let (Some(a), Some(g)) = (self.audio.as_mut(), last_g.as_ref()) {
+            let probe = self.target.probe_now();
+            let clock = self.single.as_ref().filter(|g| g.loop_enabled()).map(|g| (self.loop_phase, g.loop_seconds()));
+            let (scene, hits) = a.an.update(
+                &crate::sound::Frame {
+                    g,
+                    probe: probe.as_deref(),
+                    orbit_angle: self.target.orbit_angle,
+                    spin_angle: self.target.spin_angle,
+                    dt,
+                    loop_clock: clock,
+                },
+                s,
+            );
+            a.synth.set_scene(&scene);
+            for h in &hits {
+                a.synth.hit(h);
+            }
+            let end = ((self.frame + 1) * AUDIO_RATE as u64) / self.fps as u64;
+            let n = (end - a.samples) as usize;
+            a.buf.resize(n * 2, 0.0);
+            a.synth.render(&mut a.buf);
+            let mut bytes = Vec::with_capacity(n * 4);
+            for x in &a.buf {
+                bytes.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+            }
+            a.wav.write_all(&bytes).map_err(|e| format!("writing audio: {e}"))?;
+            a.samples = end;
         }
         self.target.present();
         let px = self.target.read_pixels();
@@ -371,6 +454,10 @@ impl RenderJob {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = std::fs::remove_file(&self.out);
+                    if let Some(a) = self.audio.take() {
+                        let _ = std::fs::remove_file(&a.video_path);
+                        let _ = std::fs::remove_file(&a.wav_path);
+                    }
                     return;
                 }
                 let status = child.wait();
@@ -383,6 +470,11 @@ impl RenderJob {
                 if !ok {
                     self.phase = JobPhase::Failed;
                     self.message = format!("ffmpeg failed: {}", err.trim());
+                } else if let Some(a) = self.audio.take() {
+                    if let Err(e) = Self::mux(a, &self.out) {
+                        self.phase = JobPhase::Failed;
+                        self.message = e;
+                    }
                 }
             }
             Sink::Png { mut tx, mut writer, dir } => {
@@ -393,6 +485,40 @@ impl RenderJob {
                 }
             }
         }
+    }
+}
+
+impl RenderJob {
+    /// Put the soundtrack into the video.
+    fn mux(a: AudioTrack, out: &std::path::Path) -> Result<(), String> {
+        use std::io::{Seek, SeekFrom};
+        let mut wav = a.wav;
+        wav.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        wav_header(&mut wav, a.samples as u32).map_err(|e| e.to_string())?;
+        wav.flush().map_err(|e| e.to_string())?;
+        drop(wav);
+        let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let acodec: &[&str] = match ext {
+            "mp4" | "mov" => &["-c:a", "aac", "-b:a", "256k"],
+            _ => &["-c:a", "libopus", "-b:a", "192k"],
+        };
+        let res = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(&a.video_path)
+            .arg("-i")
+            .arg(&a.wav_path)
+            .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy"])
+            .args(acodec)
+            .arg("-shortest")
+            .arg(out)
+            .output()
+            .map_err(|e| format!("could not start ffmpeg: {e}"))?;
+        let _ = std::fs::remove_file(&a.wav_path);
+        if !res.status.success() {
+            return Err(format!("adding the sound failed: {}", String::from_utf8_lossy(&res.stderr).trim()));
+        }
+        let _ = std::fs::remove_file(&a.video_path);
+        Ok(())
     }
 }
 

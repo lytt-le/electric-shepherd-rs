@@ -222,12 +222,17 @@ fn palette(c: f32) -> vec3f {
   return mix(G.pal[i0].rgb, G.pal[i1].rgb, t);
 }
 
+const PROBE_N: u32 = 4096u;
+// the last splatted point (after the final transform), for the sound probe
+var<private> probe_p: vec4f;
+
 fn splat(p0: vec3f, c0: f32, sel: u32) {
   let op = G.xf[sel].p1.z;
-  if (op <= 0.0) { return; }
   var p = p0;
   var c = c0;
   if (P.has_final == 1u) { p = apply_xform(MAXX, p, &c); }
+  probe_p = vec4f(p, f32(sel) + min(clamp(c, 0.0, 1.0), 0.9999));
+  if (op <= 0.0) { return; }
   if (P.sym_a > 1u || P.sym_b > 1u) {
     var S = P.sym_a;
     if (P.sym_mix > 0.0 && rnd() < P.sym_mix) { S = P.sym_b; }
@@ -289,6 +294,10 @@ fn run(gid: u32, n: u32, do_splat: bool) {
   }
   points[gid] = vec4f(p, f32(last) + min(c, 0.9999));
   rngs[gid] = rng;
+  // a sample of where the flame is, for the sound: after the points proper
+  if (do_splat && n > 0u && gid < PROBE_N) {
+    points[P.n_points + gid] = probe_p;
+  }
 }
 
 @compute @workgroup_size(256)

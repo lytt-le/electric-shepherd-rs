@@ -287,6 +287,19 @@ pub struct Settings {
     pub render_shutter: u32,
     pub render_codec: String,
     pub render_crf: u32,
+    /// sound
+    pub sound_on: bool,
+    pub sound_volume: f64,
+    pub sound_reverb: f64,
+    /// 0..1: how small a change makes a hit
+    pub sound_react: f64,
+    pub sound_drone: f64,
+    pub sound_pluck: f64,
+    pub sound_grain: f64,
+    pub sound_spatial: f64,
+    pub sound_doppler: bool,
+    /// put the sound in rendered videos
+    pub render_audio: bool,
 }
 
 impl Default for Settings {
@@ -352,6 +365,16 @@ impl Default for Settings {
             render_shutter: 4,
             render_codec: "libsvtav1".into(),
             render_crf: 28,
+            sound_on: true,
+            sound_volume: 0.5,
+            sound_reverb: 0.35,
+            sound_react: 0.5,
+            sound_drone: 0.8,
+            sound_pluck: 0.8,
+            sound_grain: 0.8,
+            sound_spatial: 1.0,
+            sound_doppler: true,
+            render_audio: true,
         }
     }
 }

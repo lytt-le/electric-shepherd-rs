@@ -9,7 +9,9 @@ mod palette;
 mod render_out;
 mod rng;
 mod shaders;
+mod sound;
 mod stream;
+mod synth;
 mod variations;
 
 use eframe::egui;
@@ -23,12 +25,14 @@ fn main() {
         Some("--video") => return headless::video(&args[1..]),
         Some("--thumbs") => return headless::thumbs(&args[1..]),
         Some("--turntable") => return headless::turntable(&args[1..]),
+        Some("--sound-demo") => return headless::sound_demo(&args[1..]),
         Some("--help" | "-h") => {
             println!(
                 "electric-shepherd            open the app\n\
                  electric-shepherd --still SEED OUT.png [W H PASSES]   render one sheep\n\
                  electric-shepherd --video OUT [SECONDS] [sheep|flock|endless]   render a video\n\
                  electric-shepherd --turntable SEED OUT.mkv [SECONDS]   one orbit around a sheep\n\
+                 electric-shepherd --sound-demo OUT.mkv [SEED]   hear the sound follow the sheep\n\
                  electric-shepherd --bench [N]                         chaos-game throughput"
             );
             return;

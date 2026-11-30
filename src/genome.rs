@@ -547,6 +547,10 @@ impl Genome {
         }
         if let Some(f) = self.final_.as_mut() {
             normalize_xform(f);
+            // a final transform with no depth row would flatten the sheep
+            if f.z.iter().all(|&k| k == 0.0) {
+                f.z[4] = 1.0;
+            }
         }
         normalize_loop(self);
         let tw: f64 = self.xforms.iter().map(|x| x.weight).sum();
@@ -1097,7 +1101,9 @@ pub fn interpolate(g1: &Genome, g2: &Genome, t: f64, ease: bool) -> Genome {
         }
     }
     let final_ = if g1.final_.is_some() || g2.final_.is_some() {
-        let d = Xform::default();
+        // the side without a final gets one that changes nothing: identity,
+        // colour passed through, depth kept
+        let d = Xform { color_speed: 0.0, z: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0], ..Xform::default() };
         Some(lerp_xform(g1.final_.as_ref().unwrap_or(&d), g2.final_.as_ref().unwrap_or(&d), e, 0.0))
     } else {
         None

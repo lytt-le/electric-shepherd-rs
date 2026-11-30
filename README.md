@@ -25,10 +25,24 @@ Command-line modes (no window):
 electric-shepherd --still SEED OUT.png [W H PASSES]           # render one sheep
 electric-shepherd --video OUT.mkv [SECONDS] [sheep|flock|endless]
 electric-shepherd --turntable SEED OUT.mkv [SECONDS]          # one orbit around a sheep
+electric-shepherd --sound-demo OUT.mkv [SEED]                 # hear the sound follow the sheep
 electric-shepherd --bench [N]                                 # chaos-game throughput
 ```
 
 Video output needs `ffmpeg` on `PATH`. Without it, video falls back to a PNG sequence.
+
+## Sound
+
+Every sheep sounds different, and the sound comes from the sheep itself:
+
+- **Each part of the sheep is a voice, placed where that part is.** The GPU samples 4096 of its points every frame, tagged with the transform that made each one. Each transform's voice sounds from the middle of its part of the flame, and its grains come from the actual sampled points. The listener is the camera, so orbiting, tilting and flying with free cam move you among the voices. Sounds behind you are duller, and nearer ones are louder. With Doppler on, pitch bends as you fly past.
+- **What a part sounds like comes from what it is.** Each variation has its own timbre (FM ratio, brightness, noise, folding) and its own mix of three ways of playing: a sustained drone, a plucked string, and a cloud of grains. A transform blends these by its variation weights, and each parameter's setting nudges the sound. A part's size sets its octave (small parts are high). Its colour picks the scale degree, its brightness opens the filter, and its hue picks a vowel. Rotation gives a tremolo and shear gives a detune.
+- **The whole sheep picks the music.** Its structure chooses one of twelve scales (including slendro, pelog and Bohlen–Pierce), and its palette sets the key. Each part plucks a Euclidean rhythm sized by its weight, locked to the loop.
+- **Change is heard as it happens.** Each part, and the whole image (brightness, gamma, glow, final transform, view), is watched over a 0.6 s window. A sudden change strikes: bright and ringing if that part brightened, a falling thud if it darkened, sounding from where the change was. The faster the change, the sharper the attack. A slow morph doesn't strike. Its notes glide, and a soft shimmer swells while it moves. Parts that appear or vanish all at once are heard arriving or going.
+
+The Sound tab has the mix (volume, reverb, reactivity, drones, strings, grains and spatial width). It also lists what each voice is playing and where it is heard. Rendered videos include the sound (Opus in MKV and WebM, AAC in MP4).
+
+`electric-shepherd --sound-demo OUT.mkv [SEED]` renders a scripted tour: hold, a slow morph, four sudden mutations, a quick morph, then a fly-in. It prints every hit.
 
 ## Keys
 
@@ -77,6 +91,6 @@ Set `ES_NO_INT64=1` to force the float-atomic path for comparison.
 
 ## Not ported
 
-- All audio: the synth, the audio graph and the Sound tab.
+- The original audio. Sound was rebuilt from scratch instead (see above).
 - Live canvas recording (MediaRecorder). The offline video renderer replaces it and can render far more passes per frame.
 - The Windows 98 theme, the mobile layout and the F1 help overlay.

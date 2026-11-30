@@ -14,6 +14,7 @@ use crate::genome::{self, Genome, GpuGenome};
 use crate::shaders;
 use std::collections::HashMap;
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
@@ -487,6 +488,20 @@ struct Probe {
     roll: bool,
 }
 
+/// Points sampled for the sound; see the shader's PROBE_N.
+pub const PROBE_N: u64 = 4096;
+const PROBE_IDLE: u8 = 0;
+const PROBE_PENDING: u8 = 1;
+const PROBE_READY: u8 = 2;
+const PROBE_FAILED: u8 = 3;
+
+/// The readback buffer for the sound probe.
+struct SoundProbe {
+    buf: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+    count: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     /// never clear: keep gathering samples
@@ -518,6 +533,7 @@ pub struct Target {
     pub points_side: u32,
     points: wgpu::Buffer,
     rngs: wgpu::Buffer,
+    sound_probe: SoundProbe,
     accum: wgpu::Buffer,
     /// fixed-point lanes (64-bit path only)
     accum_i: Option<wgpu::Buffer>,
@@ -582,7 +598,7 @@ impl Target {
         let ss = clamp_ss(w, h, ss);
         let side = points_side.clamp(32, 2048);
         let n = side * side;
-        let points = storage_buf(&device, n as u64 * 16, "points");
+        let points = storage_buf(&device, (n as u64 + PROBE_N) * 16, "points");
         let rngs = storage_buf(&device, n as u64 * 4, "rngs");
         let accum = storage_buf(&device, (w * ss) as u64 * (h * ss) as u64 * 16, "accum");
         let accum_i = e.int64.then(|| storage_buf(&device, (w * ss) as u64 * (h * ss) as u64 * 16, "accum-i"));
@@ -638,6 +654,16 @@ impl Target {
             points_side: side,
             points,
             rngs,
+            sound_probe: SoundProbe {
+                buf: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("sound-probe"),
+                    size: PROBE_N * 16,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                state: Arc::new(AtomicU8::new(PROBE_IDLE)),
+                count: 0,
+            },
             accum,
             accum_i,
             resolve_buf,
@@ -758,6 +784,76 @@ impl Target {
         &self.tex.output_view_srgb
     }
 
+    /// Ask for a copy of the probe: a sample of splatted points (after the
+    /// final transform) with the transform that made each one. Returns at
+    /// once; collect the result with `probe_take`.
+    pub fn probe_request(&mut self) {
+        if self.sound_probe.state.load(Ordering::Acquire) != PROBE_IDLE {
+            return;
+        }
+        let e = self.engine.lock().unwrap();
+        let mut enc = e.device.create_command_encoder(&Default::default());
+        let n = self.n_points() as u64;
+        let count = PROBE_N.min(n);
+        enc.copy_buffer_to_buffer(&self.points, n * 16, &self.sound_probe.buf, 0, count * 16);
+        e.queue.submit([enc.finish()]);
+        self.sound_probe.count = count as usize;
+        self.sound_probe.state.store(PROBE_PENDING, Ordering::Release);
+        let st = self.sound_probe.state.clone();
+        self.sound_probe.buf.slice(..count * 16).map_async(wgpu::MapMode::Read, move |r| {
+            st.store(if r.is_ok() { PROBE_READY } else { PROBE_FAILED }, Ordering::Release);
+        });
+    }
+
+    /// The probe asked for by `probe_request`, once the GPU has delivered it:
+    /// `[x, y, z, transform + colour]` per point.
+    pub fn probe_take(&mut self) -> Option<Vec<[f32; 4]>> {
+        match self.sound_probe.state.load(Ordering::Acquire) {
+            PROBE_IDLE => return None,
+            PROBE_PENDING => {
+                let e = self.engine.lock().unwrap();
+                let _ = e.device.poll(wgpu::PollType::Poll);
+                drop(e);
+                if self.sound_probe.state.load(Ordering::Acquire) == PROBE_PENDING {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        let st = self.sound_probe.state.load(Ordering::Acquire);
+        let n = self.sound_probe.count as u64;
+        let out = if st == PROBE_READY {
+            let v = match self.sound_probe.buf.slice(..n * 16).get_mapped_range() {
+                Ok(m) => bytemuck::cast_slice::<u8, [f32; 4]>(&m).to_vec(),
+                Err(_) => Vec::new(),
+            };
+            self.sound_probe.buf.unmap();
+            Some(v)
+        } else {
+            None
+        };
+        self.sound_probe.state.store(PROBE_IDLE, Ordering::Release);
+        out
+    }
+
+    /// Wait for and return a fresh probe (offline rendering).
+    pub fn probe_now(&mut self) -> Option<Vec<[f32; 4]>> {
+        self.probe_request();
+        for _ in 0..1000 {
+            {
+                let e = self.engine.lock().unwrap();
+                let _ = e.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+            if let Some(v) = self.probe_take() {
+                return Some(v);
+            }
+            if self.sound_probe.state.load(Ordering::Acquire) == PROBE_IDLE {
+                return None;
+            }
+        }
+        None
+    }
+
     pub fn n_points(&self) -> u32 {
         self.points_side * self.points_side
     }
@@ -771,7 +867,7 @@ impl Target {
         }
         let e = self.engine.lock().unwrap();
         let n = (side * side) as u64;
-        self.points = storage_buf(&e.device, n * 16, "points");
+        self.points = storage_buf(&e.device, (n + PROBE_N) * 16, "points");
         self.rngs = storage_buf(&e.device, n * 4, "rngs");
         self.chaos_bg = Self::chaos_bind(
             &e,

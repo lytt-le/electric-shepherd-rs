@@ -34,6 +34,7 @@ enum Tab {
     Render,
     Flock,
     Quality,
+    Sound,
 }
 
 const TABS: &[(Tab, &str)] = &[
@@ -47,6 +48,7 @@ const TABS: &[(Tab, &str)] = &[
     (Tab::Render, "Render"),
     (Tab::Flock, "Flock"),
     (Tab::Quality, "Quality"),
+    (Tab::Sound, "Sound"),
 ];
 
 /// A viewing adjustment layered over whatever is playing. The stream rewrites
@@ -120,6 +122,13 @@ pub struct App {
     auto_evolve: bool,
     thumb_tex: HashMap<String, (u64, egui::TextureHandle)>,
     thumb_queue: VecDeque<String>,
+    /// the sound card, while sound is on
+    audio: Option<crate::synth::Output>,
+    listen: crate::sound::Analyzer,
+    /// what the sound engine was last told, for the Sound tab
+    heard: Option<crate::synth::Scene>,
+    /// recent hits: (seconds ago, strength, sharpness, brighter)
+    recent_hits: Vec<(f64, f32, f32, bool)>,
     toasts: Vec<(String, Instant)>,
     job: Option<RenderJob>,
     codecs: Vec<&'static str>,
@@ -241,6 +250,10 @@ impl App {
             auto_evolve: false,
             thumb_tex: HashMap::new(),
             thumb_queue,
+            audio: None,
+            listen: Default::default(),
+            heard: None,
+            recent_hits: vec![],
             toasts: vec![],
             job: None,
             codecs: render_out::available_codecs(),
@@ -258,6 +271,9 @@ impl App {
         };
         app.set_genome(g, false, false);
         // debugging aid: open on a given tab
+        if app.s.sound_on {
+            app.set_sound(true);
+        }
         if let Ok(t) = std::env::var("ES_TAB") {
             if let Some((tab, _)) = TABS.iter().find(|(_, n)| n.eq_ignore_ascii_case(&t)) {
                 app.tab = *tab;
@@ -924,6 +940,7 @@ impl App {
                 Tab::Render => self.tab_render(ui),
                 Tab::Flock => self.tab_flock(ui, ctx),
                 Tab::Quality => self.tab_quality(ui),
+                Tab::Sound => self.tab_sound(ui),
             });
         });
     }
@@ -1987,6 +2004,136 @@ impl App {
         }
     }
 
+    /* ---- sound ------------------------------------------------------ */
+
+    fn set_sound(&mut self, on: bool) {
+        self.s.sound_on = on;
+        if on && self.audio.is_none() {
+            match crate::synth::Output::open() {
+                Ok(o) => self.audio = Some(o),
+                Err(e) => self.toast(format!("No sound: {e}")),
+            }
+        } else if !on {
+            self.audio = None;
+        }
+    }
+
+    /// Hear the sheep on screen: sample where its parts are, and tell the
+    /// synth what each sounds like and what just changed.
+    fn listen(&mut self, dt: f64) {
+        for h in self.recent_hits.iter_mut() {
+            h.0 += dt;
+        }
+        self.recent_hits.retain(|h| h.0 < 1.5);
+        let Some(out) = &self.audio else { return };
+        let Some(g) = self.view.genome.clone() else { return };
+        let probe = self.view.probe_take();
+        self.view.probe_request();
+        let clock = if self.stream.active {
+            self.stream.current.as_ref().map(|c| (self.stream.phase, stream::loop_len(c, &self.s)))
+        } else if self.g.loop_enabled() {
+            Some((self.loop_phase, self.g.loop_seconds()))
+        } else {
+            None
+        };
+        let (scene, hits) = self.listen.update(
+            &crate::sound::Frame {
+                g: &g,
+                probe: probe.as_deref(),
+                orbit_angle: self.view.orbit_angle,
+                spin_angle: self.view.spin_angle,
+                dt,
+                loop_clock: clock,
+            },
+            &self.s,
+        );
+        out.send(scene, &hits);
+        for h in &hits {
+            self.recent_hits.push((0.0, h.strength, h.sharp, h.up));
+        }
+        self.heard = Some(scene);
+    }
+
+    fn tab_sound(&mut self, ui: &mut Ui) {
+        let mut on = self.s.sound_on;
+        if ui.checkbox(&mut on, "Sound").changed() {
+            self.set_sound(on);
+            self.save_settings_soon();
+        }
+        hint(
+            ui,
+            "Every part of the sheep is a voice, sounding from where that part is. Orbit or fly through it to move \
+             among them. Sudden changes strike, slow ones glide.",
+        );
+        let mut ch = false;
+        grid(ui, "snd", |ui| {
+            ch |= row_f(ui, "Volume", &mut self.s.sound_volume, 0.0..=1.0);
+            ch |= row_f(ui, "Reverb", &mut self.s.sound_reverb, 0.0..=1.0);
+            ch |= row_f(ui, "Reactivity", &mut self.s.sound_react, 0.0..=1.0);
+            ch |= row_f(ui, "Drones", &mut self.s.sound_drone, 0.0..=1.5);
+            ch |= row_f(ui, "Strings", &mut self.s.sound_pluck, 0.0..=1.5);
+            ch |= row_f(ui, "Grains", &mut self.s.sound_grain, 0.0..=1.5);
+            ch |= row_f(ui, "Spatial", &mut self.s.sound_spatial, 0.0..=1.5);
+        });
+        ch |= ui.checkbox(&mut self.s.sound_doppler, "Doppler: pitch bends as you fly past").changed();
+        ch |= ui.checkbox(&mut self.s.render_audio, "Put the sound in rendered videos").changed();
+        hint(ui, "Reactivity: how small a change still strikes. Headphones give the best sense of where things are.");
+        if ch {
+            self.save_settings_soon();
+        }
+        ui.separator();
+        // what is sounding
+        if let Some(sc) = &self.heard {
+            ui.label(RichText::new("Voices").strong());
+            egui::Grid::new("voices").striped(true).show(ui, |ui| {
+                ui.label("");
+                ui.label("note");
+                ui.label("plays as");
+                ui.label("where");
+                ui.end_row();
+                for (i, v) in sc.voices.iter().enumerate().filter(|(_, v)| v.on) {
+                    ui.label(format!("{}", i + 1));
+                    ui.label(format!("{} {:.0} Hz", note_name(v.freq), v.freq));
+                    let mut kinds = [(v.drone, "drone"), (v.pluck, "string"), (v.grain, "grains")];
+                    kinds.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    ui.label(if kinds[1].0 > 0.3 { format!("{} + {}", kinds[0].1, kinds[1].1) } else { kinds[0].1.to_string() });
+                    // the direction it is heard from (widened as the synth widens it)
+                    let [x, _, z] = v.pos;
+                    let az = (x * (1.0 + 2.0 * sc.spatial)).atan2(z).to_degrees();
+                    let dir = if az.abs() < 4.0 {
+                        "ahead".to_string()
+                    } else if az.abs() > 176.0 {
+                        "behind".to_string()
+                    } else {
+                        format!("{:.0} deg {}", az.abs(), if az < 0.0 { "left" } else { "right" })
+                    };
+                    let d = (v.pos[0] * v.pos[0] + v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]).sqrt();
+                    ui.label(format!("{dir}, {d:.2} away"));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Changes");
+                for (age, st, sh, up) in &self.recent_hits {
+                    let a = (1.0 - age / 1.5).clamp(0.0, 1.0) as f32;
+                    let c = if *up { Color32::from_rgb(255, 220, 120) } else { Color32::from_rgb(120, 150, 255) };
+                    let size = 6.0 + 10.0 * st.min(1.2);
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(size, 16.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        egui::Rect::from_center_size(r.center(), egui::vec2(size * (0.4 + 0.6 * sh), size)),
+                        2.0,
+                        c.gamma_multiply(a),
+                    );
+                }
+            });
+            hint(ui, "Gold: brightened. Blue: darkened. Narrow: gradual. Wide: sudden.");
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        } else if self.s.sound_on && self.audio.is_none() {
+            ui.label("No sound device was found.");
+        }
+    }
+
     fn tab_quality(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             for q in PRESETS {
@@ -2134,6 +2281,7 @@ impl App {
         if self.job.is_none() {
             self.resize_canvas(w, h);
             self.simulate(dt);
+            self.listen(dt);
         }
         let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         ui.painter().image(
@@ -2267,4 +2415,11 @@ impl StrongIf for RichText {
     fn strong_if(self, b: bool) -> Self {
         if b { self.strong() } else { self }
     }
+}
+
+fn note_name(f: f32) -> String {
+    const N: [&str; 12] = ["A", "A#", "B", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#"];
+    let semis = (12.0 * (f.max(1.0) / 55.0).log2()).round() as i32;
+    let oct = (semis + 9).div_euclid(12) + 1;
+    format!("{}{}", N[semis.rem_euclid(12) as usize], oct)
 }
