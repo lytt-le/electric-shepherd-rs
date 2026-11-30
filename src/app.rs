@@ -140,6 +140,7 @@ pub struct App {
     fullscreen: bool,
     /// free cam: the pointer is captured, the mouse looks, WASD flies
     free_cam: bool,
+    auto_cam: crate::autocam::AutoCam,
     canvas_px: (u32, u32),
     samples_rate: f64,
     last_samples: f64,
@@ -264,6 +265,7 @@ impl App {
             show_panel: true,
             fullscreen: false,
             free_cam: false,
+            auto_cam: Default::default(),
             canvas_px: (0, 0),
             samples_rate: 0.0,
             last_samples: 0.0,
@@ -326,8 +328,15 @@ impl App {
         if let Some(c) = self.s.held() {
             genome::hold_camera(&mut g, c);
         }
+        self.apply_view_offset(&mut g);
+        // auto cam flies on top of everything else, round the same centre
+        crate::autocam::apply(&mut g.camera, &self.auto_cam.offsets(self.s.auto_cam_depth));
+        g
+    }
+
+    fn apply_view_offset(&self, g: &mut Genome) {
         if !self.vo.active() {
-            return g;
+            return;
         }
         let v = self.vo;
         let cam = &mut g.camera;
@@ -350,10 +359,32 @@ impl App {
         cam.x += v.pos[0];
         cam.y += v.pos[1];
         cam.z += v.pos[2];
-        g
+    }
+
+    fn set_auto_cam(&mut self, ctx: &egui::Context, on: bool) {
+        // auto cam takes over from free cam
+        if on && self.free_cam {
+            self.set_free_cam(ctx, false);
+        }
+        self.auto_cam.on = on;
+    }
+
+    /// Stop auto cam where it is, keeping the view it had reached.
+    fn freeze_auto_cam(&mut self) {
+        if !self.auto_cam.active() {
+            return;
+        }
+        let o = self.auto_cam.stop_now(self.s.auto_cam_depth);
+        self.vo.yaw += o.yaw;
+        self.vo.pitch += o.pitch;
+        self.vo.zoom = (self.vo.zoom * o.dolly.exp()).clamp(0.05, 50.0);
+        self.vo.rot += o.roll;
     }
 
     fn set_free_cam(&mut self, ctx: &egui::Context, on: bool) {
+        if on {
+            self.freeze_auto_cam();
+        }
         self.free_cam = on;
         let grab = if on { egui::CursorGrab::Locked } else { egui::CursorGrab::None };
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(grab));
@@ -839,7 +870,8 @@ impl App {
         let spin = self.g.camera.spin;
         let orbit = self.g.camera.orbit;
         let loop_on = !self.stream.active && self.g.loop_enabled();
-        let animate = self.stream.active || loop_on || spin.abs() > 1e-6 || orbit.abs() > 1e-6;
+        let flying = self.auto_cam.active();
+        let animate = self.stream.active || loop_on || flying || spin.abs() > 1e-6 || orbit.abs() > 1e-6;
         self.view.mode = if animate { Mode::Animate } else { Mode::Refine };
         let mut d = self.s.decay as f64;
         if self.stream.active {
@@ -849,6 +881,13 @@ impl App {
         // decay is quoted per 60 fps frame
         self.view.decay = if d <= 0.0 { 0.0 } else { d.powf(adt.max(1.0 / 240.0) * 60.0) as f32 };
         if self.playing {
+            if flying {
+                self.auto_cam.step(adt, self.s.auto_cam_speed);
+                if let Some(y) = self.auto_cam.take_orbit() {
+                    // eased out: keep the angle it reached
+                    self.vo.yaw += y;
+                }
+            }
             if spin.abs() > 1e-6 {
                 self.view.spin_angle += spin * adt;
             }
@@ -860,7 +899,7 @@ impl App {
                 self.loop_phase -= self.loop_phase.floor();
                 let g = self.view_applied(&genome::apply_loop(&self.g, self.loop_phase));
                 self.view.set_genome(&g, true);
-            } else if self.stream.active {
+            } else if self.stream.active || flying {
                 let g = self.view_applied(&self.g);
                 self.view.set_genome(&g, true);
             }
@@ -922,6 +961,10 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
                 Key::U => self.show_panel = !self.show_panel,
+                Key::T => {
+                    let on = !self.auto_cam.on;
+                    self.set_auto_cam(ctx, on);
+                }
                 Key::G => {
                     self.s.show_grid = !self.s.show_grid;
                     self.save_settings_soon();
@@ -990,6 +1033,14 @@ impl App {
             ui.separator();
             if ui.checkbox(&mut self.s.show_grid, "Grid").on_hover_text("G: a faint 3D grid, to keep track of where the camera is").changed() {
                 self.save_settings_soon();
+            }
+            let mut ac = self.auto_cam.on;
+            if ui
+                .checkbox(&mut ac, "Auto cam")
+                .on_hover_text("T: the camera flies slowly around and through the sheep, keeping it in view")
+                .changed()
+            {
+                self.set_auto_cam(ui.ctx(), ac);
             }
             let mut fc = self.free_cam;
             if ui
@@ -1095,6 +1146,17 @@ impl App {
                 ch |= row_f(ui, "Perspective", &mut c.persp, 0.0..=0.9);
                 ch |= row_f(ui, "Depth of field", &mut c.dof, 0.0..=0.4);
                 ch |= row_f(ui, "Focus", &mut c.focus, -2.0..=2.0);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Auto cam speed");
+                ch |= ui.add(Slider::new(&mut self.s.auto_cam_speed, 0.1..=3.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Auto cam closest");
+                ch |= ui
+                    .add(Slider::new(&mut self.s.auto_cam_depth, 1.2..=12.0).logarithmic(true).suffix("x"))
+                    .on_hover_text("How much closer than the framed view it flies at its nearest. Above about 3x it passes inside the sheep.")
+                    .changed();
             });
             let mut hold = self.s.hold_camera;
             if ui
@@ -1947,6 +2009,9 @@ impl App {
             ch |= row_u(ui, "Passes per frame", &mut self.s.render_passes, 20..=4000);
             ch |= row_u(ui, "Supersampling", &mut self.s.render_ss, 1..=3);
             ch |= row_u(ui, "Motion blur samples", &mut self.s.render_shutter, 1..=24);
+            ui.label("Auto cam");
+            ch |= ui.checkbox(&mut self.s.render_auto_cam, "fly the camera, as Auto cam does").changed();
+            ui.end_row();
             ui.label("Codec");
             let cur = render_out::codec(&self.s.render_codec).label;
             egui::ComboBox::from_id_salt("codec").selected_text(cur).show_ui(ui, |ui| {

@@ -132,6 +132,7 @@ pub struct RenderJob {
     pub message: String,
     loop_phase: f64,
     audio: Option<AudioTrack>,
+    auto_cam: Option<crate::autocam::AutoCam>,
 }
 
 impl RenderJob {
@@ -260,6 +261,8 @@ impl RenderJob {
             message: String::new(),
             loop_phase: 0.0,
             audio,
+            // already flying from the first frame
+            auto_cam: s.render_auto_cam.then(|| crate::autocam::AutoCam::flying()),
         })
     }
 
@@ -370,6 +373,10 @@ impl RenderJob {
             let mut g = self.genome_at_sub(if self.frame == 0 && k == 0 { 0.0 } else { sub_dt }, s, lib);
             if let Some(c) = s.held() {
                 genome::hold_camera(&mut g, c);
+            }
+            if let Some(ac) = self.auto_cam.as_mut() {
+                ac.step(sub_dt, s.auto_cam_speed);
+                crate::autocam::apply(&mut g.camera, &ac.offsets(s.auto_cam_depth));
             }
             let first = self.frame == 0 && k == 0;
             self.target.set_genome(&g, !first);

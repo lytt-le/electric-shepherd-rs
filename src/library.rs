@@ -302,6 +302,11 @@ pub struct Settings {
     pub render_audio: bool,
     /// faint 3D grid of dots over the picture
     pub show_grid: bool,
+    /// auto cam: speed (1 = a turn a minute) and how far in it flies
+    pub auto_cam_speed: f64,
+    pub auto_cam_depth: f64,
+    /// rendered video flies the camera like auto cam
+    pub render_auto_cam: bool,
 }
 
 impl Default for Settings {
@@ -378,6 +383,9 @@ impl Default for Settings {
             sound_doppler: true,
             render_audio: true,
             show_grid: false,
+            auto_cam_speed: 1.0,
+            auto_cam_depth: 3.5,
+            render_auto_cam: false,
         }
     }
 }

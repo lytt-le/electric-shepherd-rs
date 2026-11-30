@@ -49,12 +49,15 @@ The Sound tab has the mix (volume, reverb, reactivity, drones, strings, grains a
 | Key | Action | Key | Action |
 |---|---|---|---|
 | R | new random sheep | G | 3D grid on / off |
+| T | auto cam on / off | | |
 | ← / → | previous / next sheep | | |
 | M | mutate | E | save PNG still |
 | F | frame sheep, reset view | V / F11 | fullscreen |
 | K | keep (add to flock) | U | hide / show panel |
 | C | clear exposure | H | overlay |
 | + / − | passes per frame | | |
+
+**Auto cam** (tick box in the top bar, or T): the camera flies by itself, slowly orbiting, rising and falling, and drifting from a wide view to inside the flame, always looking at the sheep's centre with it in focus. The path is a sum of slow sines with unrelated periods, so it is smooth and never quite repeats, and it eases in and out over four seconds. It rides on top of whatever is playing, so in a stream it follows each sheep's framing through the morphs. Speed and how close it flies are under Sheep → Camera. Turning on free cam takes over from wherever auto cam had got to, and turning on auto cam switches free cam off. Tick "Auto cam" in the Render tab to fly the camera in rendered video too.
 
 **Free cam** (tick box in the top bar): the app captures the mouse. Moving it turns the camera about its eye, W / S fly forward and back, A / D strafe, Space rises, Ctrl falls, and Shift flies 4× faster. Esc, or switching away from the window, releases the mouse. A running camera orbit pauses while free cam is on. Without perspective there is no eye, so the mouse orbits and W / S zoom. Double-click resets the view.
 

@@ -1,4 +1,5 @@
 mod app;
+mod autocam;
 mod engine;
 mod evolve;
 mod genome;
