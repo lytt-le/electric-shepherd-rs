@@ -129,6 +129,8 @@ pub struct App {
     json_buf: String,
     show_panel: bool,
     fullscreen: bool,
+    /// free cam: the pointer is captured, the mouse looks, WASD flies
+    free_cam: bool,
     canvas_px: (u32, u32),
     samples_rate: f64,
     last_samples: f64,
@@ -241,6 +243,7 @@ impl App {
             json_buf: String::new(),
             show_panel: true,
             fullscreen: false,
+            free_cam: false,
             canvas_px: (0, 0),
             samples_rate: 0.0,
             last_samples: 0.0,
@@ -324,49 +327,98 @@ impl App {
         g
     }
 
-    /// WASD free cam: W/S fly forward/back along the view, A/D strafe.
-    /// Shift flies faster. Without perspective, forward/back zooms instead.
-    fn fly(&mut self, ctx: &egui::Context, dt: f64) {
-        use egui::Key;
-        if ctx.egui_wants_keyboard_input() {
-            return;
+    fn set_free_cam(&mut self, ctx: &egui::Context, on: bool) {
+        self.free_cam = on;
+        let grab = if on { egui::CursorGrab::Locked } else { egui::CursorGrab::None };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(grab));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
+        if on {
+            self.toast("Free cam: mouse looks, WASD flies, Shift for speed. Esc to stop.");
         }
-        let (w, a, s, d, fast) = ctx.input(|i| {
-            let plain = !i.modifiers.ctrl && !i.modifiers.alt;
-            (
-                plain && i.key_down(Key::W),
-                plain && i.key_down(Key::A),
-                plain && i.key_down(Key::S),
-                plain && i.key_down(Key::D),
-                i.modifiers.shift,
-            )
-        });
-        let fwd = (w as i32 - s as i32) as f64;
-        let side = (d as i32 - a as i32) as f64;
-        if fwd == 0.0 && side == 0.0 {
-            return;
-        }
-        let cam = match &self.view.genome {
+    }
+
+    /// The camera as it is being drawn this frame.
+    fn live_camera(&self) -> genome::Camera {
+        match &self.view.genome {
             Some(g) => g.camera.clone(),
             None => self.view_applied(&self.g).camera,
-        };
-        let m = genome::camera_matrix(cam.yaw + self.view.orbit_angle, cam.pitch);
-        // half a frame per second; the frame's half-height is 1/zoom
-        let speed = 0.5 / cam.zoom.max(1e-3) * if fast { 3.0 } else { 1.0 } * dt;
-        // the image plane's right, after the roll
-        let roll = -(cam.rotate + self.view.spin_angle);
-        let (rc, rs) = (roll.cos(), roll.sin());
-        let right: [f64; 3] = std::array::from_fn(|k| rc * m[0][k] - rs * m[1][k]);
-        for k in 0..3 {
-            self.vo.pos[k] += right[k] * side * speed;
         }
-        if cam.persp > 0.02 {
-            // the camera looks down -z
-            for k in 0..3 {
-                self.vo.pos[k] -= m[2][k] * fwd * speed;
+    }
+
+    /// Free cam: the mouse turns the camera about its eye, W/S fly along the
+    /// view, A/D strafe, Shift is faster. Without perspective there is no
+    /// eye, so the mouse orbits and W/S zoom.
+    fn fly(&mut self, ctx: &egui::Context, dt: f64) {
+        use egui::Key;
+        if !self.free_cam {
+            return;
+        }
+        let (esc, focused, look, keys) = ctx.input(|i| {
+            let mut d = egui::Vec2::ZERO;
+            for e in &i.events {
+                if let egui::Event::MouseMoved(m) = e {
+                    d += *m;
+                }
             }
-        } else {
-            self.vo.zoom = (self.vo.zoom * (fwd * 0.9 * if fast { 3.0 } else { 1.0 } * dt).exp()).clamp(0.05, 50.0);
+            let k = |key| i.key_down(key);
+            (
+                i.key_pressed(Key::Escape),
+                i.focused,
+                d,
+                (k(Key::W), k(Key::A), k(Key::S), k(Key::D), i.modifiers.shift),
+            )
+        });
+        if esc || !focused {
+            self.set_free_cam(ctx, false);
+            return;
+        }
+        let (w, a, s, d, fast) = keys;
+        let fwd = (w as i32 - s as i32) as f64;
+        let side = (d as i32 - a as i32) as f64;
+        if look == egui::Vec2::ZERO && fwd == 0.0 && side == 0.0 {
+            return;
+        }
+        let cam = self.live_camera();
+        let persp = cam.persp * cam.zoom.max(1e-3);
+        let has_eye = cam.persp > 0.02;
+        // the eye sits this far in front of the look-at point
+        let eye_d = if has_eye { 1.0 / persp } else { 0.0 };
+        let yaw = cam.yaw + self.view.orbit_angle;
+        if look != egui::Vec2::ZERO {
+            let k = 0.0035;
+            let p1 = (cam.pitch + look.y as f64 * k).clamp(-1.55, 1.55);
+            let y1 = yaw + look.x as f64 * k;
+            let m0 = genome::camera_matrix(yaw, cam.pitch);
+            let m1 = genome::camera_matrix(y1, p1);
+            self.vo.yaw += y1 - yaw;
+            self.vo.pitch += p1 - cam.pitch;
+            // keep the eye where it is: move the look-at point round it
+            for k in 0..3 {
+                self.vo.pos[k] += (m0[2][k] - m1[2][k]) * eye_d;
+            }
+        }
+        if fwd != 0.0 || side != 0.0 {
+            let m = genome::camera_matrix(yaw, cam.pitch);
+            let boost = if fast { 4.0 } else { 1.0 };
+            let half = 1.0 / cam.zoom.max(1e-3);
+            // reach the look-at point in about a second and a half
+            let fwd_speed = (0.65 * eye_d).max(1.5 * half) * boost * dt;
+            let side_speed = 1.2 * half * boost * dt;
+            // the image plane's right, after the roll
+            let roll = -(cam.rotate + self.view.spin_angle);
+            let (rc, rs) = (roll.cos(), roll.sin());
+            for k in 0..3 {
+                let right = rc * m[0][k] - rs * m[1][k];
+                self.vo.pos[k] += right * side * side_speed;
+            }
+            if has_eye {
+                // the camera looks down -z
+                for k in 0..3 {
+                    self.vo.pos[k] -= m[2][k] * fwd * fwd_speed;
+                }
+            } else {
+                self.vo.zoom = (self.vo.zoom * (fwd * 1.8 * boost * dt).exp()).clamp(0.05, 50.0);
+            }
         }
         if !self.stream.active && !self.g.loop_enabled() {
             self.touch(true);
@@ -687,7 +739,7 @@ impl App {
             if spin.abs() > 1e-6 {
                 self.view.spin_angle += spin * adt;
             }
-            if orbit.abs() > 1e-6 {
+            if orbit.abs() > 1e-6 && !self.free_cam {
                 self.view.orbit_angle += orbit * adt;
             }
             if loop_on {
@@ -772,7 +824,7 @@ impl App {
                     self.s.auto_quality = false;
                     self.toast(format!("{} passes per frame (auto quality off)", self.s.passes));
                 }
-                Key::Escape if self.fullscreen => {
+                Key::Escape if self.fullscreen && !self.free_cam => {
                     self.fullscreen = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 }
@@ -818,6 +870,15 @@ impl App {
             ui.separator();
             if ui.selectable_label(self.show_panel, "Panel").on_hover_text("U").clicked() {
                 self.show_panel = !self.show_panel;
+            }
+            ui.separator();
+            let mut fc = self.free_cam;
+            if ui
+                .checkbox(&mut fc, "Free cam")
+                .on_hover_text("Mouse looks, WASD flies, Shift for speed. Esc to stop.")
+                .changed()
+            {
+                self.set_free_cam(ui.ctx(), fc);
             }
         });
     }
