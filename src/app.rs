@@ -21,6 +21,8 @@ const MAX_PASSES: u32 = 1024;
 /// The most any animation advances in one frame: a hitch costs a little
 /// speed instead of a visible jump.
 const MAX_ANIM_STEP: f64 = 0.05;
+/// Seconds a paused picture keeps refining after the camera stops.
+const PAUSE_SETTLE: f64 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
@@ -110,6 +112,10 @@ pub struct App {
     lib: Library,
     g: Genome,
     playing: bool,
+    /// the camera moved this frame (free cam, mouse): redraw even if paused
+    cam_moved: bool,
+    /// while paused, seconds left to keep refining the still picture
+    pause_settle: f64,
     stream: Stream,
     loop_phase: f64,
     vo: ViewOffset,
@@ -239,6 +245,8 @@ impl App {
             lib,
             g: g.clone(),
             playing: true,
+            cam_moved: false,
+            pause_settle: 0.0,
             stream: Stream::default(),
             loop_phase: 0.0,
             vo: ViewOffset::default(),
@@ -559,6 +567,7 @@ impl App {
                 self.vo.zoom = (self.vo.zoom * (fwd * 1.8 * boost * dt).exp()).clamp(0.05, 50.0);
             }
         }
+        self.cam_moved = true;
         if !self.stream.active && !self.g.loop_enabled() {
             self.touch(true);
         }
@@ -593,6 +602,7 @@ impl App {
 
     /// Push the edited genome to the renderer.
     fn touch(&mut self, clear: bool) {
+        self.pause_settle = PAUSE_SETTLE;
         let applied = self.view_applied(&self.g);
         self.view.set_genome(&applied, !clear);
         if clear {
@@ -871,7 +881,34 @@ impl App {
         let orbit = self.g.camera.orbit;
         let loop_on = !self.stream.active && self.g.loop_enabled();
         let flying = self.auto_cam.active();
-        let animate = self.stream.active || loop_on || flying || spin.abs() > 1e-6 || orbit.abs() > 1e-6;
+        let orbiting = orbit.abs() > 1e-6 && !self.free_cam;
+        // pause stops the sheep (and its sound), not the camera: auto cam,
+        // orbit, free cam and the mouse keep moving round the still sheep
+        let cam_moving = flying || orbiting || std::mem::take(&mut self.cam_moved);
+        if flying {
+            self.auto_cam.step(adt, self.s.auto_cam_speed);
+            if let Some(y) = self.auto_cam.take_orbit() {
+                // eased out: keep the angle it reached
+                self.vo.yaw += y;
+            }
+        }
+        if orbiting {
+            self.view.orbit_angle += orbit * adt;
+        }
+        if self.playing {
+            if spin.abs() > 1e-6 {
+                self.view.spin_angle += spin * adt;
+            }
+            if loop_on {
+                self.loop_phase += adt / self.g.loop_seconds();
+                self.loop_phase -= self.loop_phase.floor();
+            }
+        }
+        let animate = if self.playing {
+            self.stream.active || loop_on || flying || spin.abs() > 1e-6 || orbit.abs() > 1e-6
+        } else {
+            cam_moving
+        };
         self.view.mode = if animate { Mode::Animate } else { Mode::Refine };
         let mut d = self.s.decay as f64;
         if self.stream.active {
@@ -880,30 +917,31 @@ impl App {
         let d = d.clamp(0.0, 0.9999);
         // decay is quoted per 60 fps frame
         self.view.decay = if d <= 0.0 { 0.0 } else { d.powf(adt.max(1.0 / 240.0) * 60.0) as f32 };
+        // a loop or stream is redrawn from its genome every frame; a still
+        // sheep only when touched
+        let redraw = loop_on || self.stream.active || flying;
         if self.playing {
-            if flying {
-                self.auto_cam.step(adt, self.s.auto_cam_speed);
-                if let Some(y) = self.auto_cam.take_orbit() {
-                    // eased out: keep the angle it reached
-                    self.vo.yaw += y;
-                }
-            }
-            if spin.abs() > 1e-6 {
-                self.view.spin_angle += spin * adt;
-            }
-            if orbit.abs() > 1e-6 && !self.free_cam {
-                self.view.orbit_angle += orbit * adt;
-            }
-            if loop_on {
-                self.loop_phase += adt / self.g.loop_seconds();
-                self.loop_phase -= self.loop_phase.floor();
-                let g = self.view_applied(&genome::apply_loop(&self.g, self.loop_phase));
-                self.view.set_genome(&g, true);
-            } else if self.stream.active || flying {
-                let g = self.view_applied(&self.g);
+            if redraw {
+                let g = if loop_on { genome::apply_loop(&self.g, self.loop_phase) } else { self.g.clone() };
+                let g = self.view_applied(&g);
                 self.view.set_genome(&g, true);
             }
             self.view.step(self.s.passes);
+        } else {
+            if cam_moving {
+                self.pause_settle = PAUSE_SETTLE;
+                if redraw {
+                    let g = if loop_on { genome::apply_loop(&self.g, self.loop_phase) } else { self.g.clone() };
+                    let g = self.view_applied(&g);
+                    self.view.set_genome(&g, true);
+                }
+            }
+            // keep drawing while the camera moves, then refine the still
+            // picture for a moment and let the GPU rest
+            if self.pause_settle > 0.0 {
+                self.pause_settle -= dt;
+                self.view.step(self.s.passes);
+            }
         }
         self.view.present();
     }
@@ -2200,8 +2238,13 @@ impl App {
             },
             &self.s,
         );
-        out.send(scene, &hits);
-        for h in &hits {
+        if self.playing {
+            out.send(scene, &hits);
+        } else {
+            // paused: the music fades out and its rhythm stops
+            out.send(crate::synth::Scene { volume: 0.0, beat_rate: 0.0, ..scene }, &[]);
+        }
+        for h in hits.iter().filter(|_| self.playing) {
             self.recent_hits.push((0.0, h.strength, h.sharp, h.up));
         }
         self.heard = Some(scene);
@@ -2488,8 +2531,11 @@ impl App {
             self.vo = ViewOffset::default();
             changed = true;
         }
-        if changed && !self.stream.active && !self.g.loop_enabled() {
-            self.touch(true);
+        if changed {
+            self.cam_moved = true;
+            if !self.stream.active && !self.g.loop_enabled() {
+                self.touch(true);
+            }
         }
         self.overlay(ui, rect);
     }
