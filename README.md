@@ -49,7 +49,7 @@ The Sound tab has the mix (volume, reverb, reactivity, drones, strings, grains a
 | Key | Action | Key | Action |
 |---|---|---|---|
 | R | new random sheep | G | 3D grid on / off |
-| T | auto cam on / off | | |
+| T | auto cam on / off | P | play / pause |
 | ← / → | previous / next sheep | | |
 | M | mutate | E | save PNG still |
 | F | frame sheep, reset view | V / F11 | fullscreen |
@@ -61,7 +61,7 @@ The Sound tab has the mix (volume, reverb, reactivity, drones, strings, grains a
 
 **Free cam** (tick box in the top bar): the app captures the mouse. Moving it turns the camera about its eye, W / S fly forward and back, A / D strafe, Space rises, Ctrl falls, and Shift flies 4× faster. Esc, or switching away from the window, releases the mouse. A running camera orbit pauses while free cam is on. Without perspective there is no eye, so the mouse orbits and W / S zoom. Double-click resets the view.
 
-**Pause** (top bar) freezes the sheep and fades the music out, but the camera stays free: free cam, the mouse, auto cam and a camera orbit keep moving round the frozen sheep. A spin freezes with the sheep. When the camera stops, the still picture refines for a moment and then rests.
+**Pause** (top bar, or P) freezes the sheep and fades the music out, but the camera stays free: free cam, the mouse, auto cam and a camera orbit keep moving round the frozen sheep. A spin freezes with the sheep. When the camera stops, the still picture refines for a moment and then rests.
 
 Mouse on the canvas: drag to pan, wheel to zoom, right-drag to orbit and tilt, Shift-drag to roll, double-click to reset.
 

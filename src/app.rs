@@ -999,6 +999,7 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
                 Key::U => self.show_panel = !self.show_panel,
+                Key::P => self.playing = !self.playing,
                 Key::T => {
                     let on = !self.auto_cam.on;
                     self.set_auto_cam(ctx, on);
@@ -1036,7 +1037,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Electric Shepherd").strong());
             ui.separator();
-            if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() {
+            if ui.button(if self.playing { "Pause" } else { "Play" }).on_hover_text("P").clicked() {
                 self.playing = !self.playing;
             }
             if ui.button("New").on_hover_text("R — a brand new random sheep").clicked() {
